@@ -31,6 +31,12 @@ jobs:
           git fetch --depth 1 origin "$VLC_COMMIT" || { git remote set-url origin https://github.com/videolan/vlc-ios.git; git fetch --depth 1 origin "$VLC_COMMIT"; }
           git checkout FETCH_HEAD
 
+      - name: Add Shasha TV button
+        working-directory: vlc
+        run: |
+          ruby -e "require 'xcodeproj'" 2>/dev/null || gem install xcodeproj --no-document || sudo gem install xcodeproj --no-document
+          ruby ../vlc-patches/apply.rb ../Shasha
+
       - name: Pods and packages
         working-directory: vlc
         run: |
