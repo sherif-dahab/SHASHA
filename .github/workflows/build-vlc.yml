@@ -2,6 +2,10 @@ name: Build VLC (from source)
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/build-vlc.yml"
+      - "vlc-patches/**"
 
 env:
   VLC_COMMIT: 7d44018ecc91962a4a46e0cdc0703bfe518b7ce5
