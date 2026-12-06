@@ -1,0 +1,61 @@
+name: Build Shasha Block
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/build-block.yml
+      - block/**
+      - scripts/make_blocklist.py
+      - scripts/make_block_icon.py
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build ad lists and icon
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --quiet pillow
+          .venv/bin/python scripts/make_block_icon.py block/App/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+          mkdir -p lists
+          curl -sSfL --retry 3 -o lists/easylist.txt https://easylist.to/easylist/easylist.txt
+          curl -sSfL --retry 3 -o lists/liste_ar.txt https://easylist-downloads.adblockplus.org/Liste_AR.txt
+          .venv/bin/python scripts/make_blocklist.py block/Blocker/blockerList.json lists/easylist.txt lists/liste_ar.txt
+
+      - name: Generate Xcode project
+        working-directory: block
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build
+        working-directory: block
+        run: |
+          set -o pipefail
+          xcodebuild -project ShashaBlock.xcodeproj -scheme ShashaBlock \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build/dd \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build | tee ../build.log | grep -E "error:|warning: .*Swift|BUILD" || true
+          test -f build/dd/Build/Products/Release-iphoneos/ShashaBlock.app/PlugIns/Blocker.appex/blockerList.json
+
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R block/build/dd/Build/Products/Release-iphoneos/ShashaBlock.app Payload/
+          zip -qry ShashaBlock.ipa Payload
+          ls -la ShashaBlock.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ShashaBlock-ipa
+          path: ShashaBlock.ipa
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: block-build-log
+          path: build.log

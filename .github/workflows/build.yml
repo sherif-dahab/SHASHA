@@ -2,6 +2,13 @@ name: Build IPA
 
 on:
   push:
+    paths-ignore:
+      - block/**
+      - vlc-patches/**
+      - scripts/make_blocklist.py
+      - scripts/make_block_icon.py
+      - .github/workflows/build-block.yml
+      - .github/workflows/build-vlc.yml
   workflow_dispatch:
 
 jobs:

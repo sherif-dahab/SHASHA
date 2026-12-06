@@ -1,0 +1,58 @@
+name: ShashaBlock
+options:
+  bundleIdPrefix: com.shasha
+  deploymentTarget:
+    iOS: "15.0"
+settings:
+  base:
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    GENERATE_INFOPLIST_FILE: NO
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGNING_REQUIRED: NO
+    CODE_SIGN_IDENTITY: ""
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+targets:
+  ShashaBlock:
+    type: application
+    platform: iOS
+    scheme: {}
+    sources:
+      - path: App
+    dependencies:
+      - target: Blocker
+    info:
+      path: Support/App-Info.plist
+      properties:
+        CFBundleDisplayName: Shasha Block
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UIUserInterfaceStyle: Dark
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.shasha.block
+        PRODUCT_NAME: ShashaBlock
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  Blocker:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Blocker
+    info:
+      path: Support/Blocker-Info.plist
+      properties:
+        CFBundleDisplayName: Shasha Block
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.Safari.content-blocker
+          NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).ContentBlockerRequestHandler"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.shasha.block.content
+        PRODUCT_NAME: Blocker
