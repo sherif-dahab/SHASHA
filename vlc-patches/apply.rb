@@ -20,11 +20,11 @@ target.add_file_references(refs)
 proj.save
 puts "Added #{refs.size} files to #{target.name}"
 
-# Put the TV button in the player's top bar, next to AirPlay.
+# One cast button (AirPlay + TVs) replaces VLC's AirPlay and renderer buttons.
 bar = 'Sources/Playback/Player/VideoPlayer-iOS/Subviews/MediaNavigationBar.swift'
 src = File.read(bar)
 old = '[favoriteButton, queueButton, airplayRoutePickerView, deviceButton]'
 abort "pattern not found in #{bar}" unless src.include?(old)
-src.sub!(old, '[favoriteButton, queueButton, ShashaCast.makeButton(), airplayRoutePickerView, deviceButton]')
+src.sub!(old, '[favoriteButton, queueButton, ShashaCast.makeButton()]')
 File.write(bar, src)
 puts 'Patched MediaNavigationBar'

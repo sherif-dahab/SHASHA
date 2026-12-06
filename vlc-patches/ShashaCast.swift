@@ -1,51 +1,98 @@
 import SwiftUI
 import UIKit
+import AVKit
 
-/// Shasha add-on for VLC: a TV button in the player that sends the current file
-/// to a Samsung / DLNA TV, which then plays it by itself (picture, sound, subtitles).
+/// Shasha add-on for VLC: the player's cast button opens "Select a casting device"
+/// with AirPlay and the Samsung / DLNA TVs on the network. A TV plays the file by itself
+/// (picture, sound, subtitles), so AirPlay's audio-only problem does not apply.
 enum ShashaCast {
+    private static var buttons = NSHashTable<UIButton>.weakObjects()
+    private static weak var sheet: UIViewController?
+
     @MainActor static func makeButton() -> UIButton {
-        let b = UIButton(type: .system)
-        let cfg = UIImage.SymbolConfiguration(pointSize: 19, weight: .regular)
-        b.setImage(UIImage(systemName: "tv", withConfiguration: cfg), for: .normal)
+        let b = UIButton(type: .custom)
+        b.setImage(UIImage(named: "renderer")?.withRenderingMode(.alwaysTemplate)
+                   ?? UIImage(systemName: "tv"), for: .normal)
         b.tintColor = .white
-        b.accessibilityLabel = "TV"
+        b.accessibilityLabel = "Casting devices"
         b.translatesAutoresizingMaskIntoConstraints = false
-        b.widthAnchor.constraint(equalToConstant: 40).isActive = true
-        b.addAction(UIAction { _ in ShashaCast.start() }, for: .touchUpInside)
+        b.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        b.heightAnchor.constraint(equalToConstant: 44).isActive = true
+
+        // AirPlay's own picker, kept invisible inside the button so we can open it from the sheet.
+        let picker = AVRoutePickerView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        picker.alpha = 0.02
+        picker.isUserInteractionEnabled = false
+        picker.tag = 0x5A5A
+        b.addSubview(picker)
+
+        b.addAction(UIAction { [weak b] _ in ShashaCast.open(from: b) }, for: .touchUpInside)
+        buttons.add(b)
+        refreshButtons()
         return b
     }
 
-    @MainActor static func start() {
-        let model = CastModel.shared
-        if model.nowPlaying == nil {
-            let svc = PlaybackService.sharedInstance()
-            guard let url = svc.currentlyPlayingMedia?.url, url.isFileURL else {
-                alert("الزرار ده بيبعت الملفات اللي على الموبايل بس. الفيديوهات اللي من النت أو من سيرفر مش بتتبعت بيه.")
-                return
-            }
-            let seconds = Double(svc.playbackPosition) * Double(svc.mediaDuration) / 1000
-            svc.pause()
-            model.prepare(file: url, startAt: seconds.isFinite ? seconds : 0)
+    @MainActor static func refreshButtons() {
+        let casting = CastModel.shared.nowPlaying != nil
+        for b in buttons.allObjects {
+            b.tintColor = casting ? UIColor(red: 1, green: 0.533, blue: 0, alpha: 1) : .white
         }
-        present(UIHostingController(rootView: CastRootView()
+    }
+
+    @MainActor static func open(from button: UIButton?) {
+        let model = CastModel.shared
+        model.airPlayButton = button
+        let host = UIHostingController(rootView: CastRootView()
             .environmentObject(model)
-            .environment(\.layoutDirection, .rightToLeft)
-            .preferredColorScheme(.dark)))
+            .environment(\.layoutDirection, .leftToRight)
+            .preferredColorScheme(.dark))
+        host.view.backgroundColor = UIColor(red: 0.11, green: 0.12, blue: 0.13, alpha: 1)
+        if let s = host.sheetPresentationController {
+            s.detents = model.nowPlaying == nil ? [.medium(), .large()] : [.large()]
+            s.prefersGrabberVisible = true
+            s.prefersEdgeAttachedInCompactHeight = true
+            s.widthFollowsPreferredContentSizeWhenEdgeAttached = true
+        }
+        sheet = host
+        present(host)
+    }
+
+    /// Grow the sheet to full height once a TV starts (the remote needs the room).
+    @MainActor static func expandSheet() {
+        guard let s = sheet?.sheetPresentationController else { return }
+        s.animateChanges { s.detents = [.large()]; s.selectedDetentIdentifier = .large }
+    }
+
+    @MainActor static func dismissSheet(then action: (@MainActor () -> Void)? = nil) {
+        if let s = sheet, s.presentingViewController != nil {
+            s.dismiss(animated: true) { Task { @MainActor in action?() } }
+        } else {
+            action?()
+        }
+    }
+
+    /// Opens the system AirPlay / Bluetooth picker.
+    @MainActor static func showAirPlay(from button: UIButton?) {
+        let picker = button?.viewWithTag(0x5A5A) as? AVRoutePickerView ?? {
+            let p = AVRoutePickerView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+            p.alpha = 0.02
+            keyWindow?.addSubview(p)
+            return p
+        }()
+        let inner = picker.subviews.compactMap { $0 as? UIButton }.first
+        inner?.sendActions(for: .touchUpInside)
+    }
+
+    @MainActor static var keyWindow: UIWindow? {
+        UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.windows.first(where: { $0.isKeyWindow }) }
+            .first
     }
 
     @MainActor private static func present(_ vc: UIViewController) {
-        guard var top = UIApplication.shared.connectedScenes
-            .compactMap({ ($0 as? UIWindowScene)?.windows.first(where: { $0.isKeyWindow }) })
-            .first?.rootViewController else { return }
+        guard var top = keyWindow?.rootViewController else { return }
         while let p = top.presentedViewController, !p.isBeingDismissed { top = p }
         top.present(vc, animated: true)
-    }
-
-    @MainActor private static func alert(_ text: String) {
-        let a = UIAlertController(title: nil, message: text, preferredStyle: .alert)
-        a.addAction(UIAlertAction(title: "تمام", style: .cancel))
-        present(a)
     }
 }
 
@@ -87,13 +134,23 @@ final class CastModel: ObservableObject {
 
     var isPlaying: Bool { state == "PLAYING" || state == "TRANSITIONING" }
 
-    func prepare(file: URL, startAt: Double) {
-        pending = CastFile(url: file)
-        self.startAt = startAt
-        Task { await restoreLastDevice() }
+    weak var airPlayButton: UIButton?
+
+    /// Takes the movie VLC is playing now (pausing it there) and sends it to the TV.
+    func castCurrent(to tv: TVDevice) async {
+        let svc = PlaybackService.sharedInstance()
+        guard let url = svc.currentlyPlayingMedia?.url, url.isFileURL else {
+            errorMessage = "التلفزيون بيشغّل الملفات اللي على الموبايل بس، مش الفيديوهات اللي من النت أو من سيرفر."
+            return
+        }
+        let seconds = Double(svc.playbackPosition) * Double(svc.mediaDuration) / 1000
+        pending = CastFile(url: url)
+        startAt = seconds.isFinite ? seconds : 0
+        svc.pause()
+        await cast(to: tv)
     }
 
-    private func restoreLastDevice() async {
+    func restoreLastDevice() async {
         guard selected == nil, let s = UserDefaults.standard.string(forKey: lastDeviceKey),
               let url = URL(string: s), let d = await Discovery.describe(url) else { return }
         if selected == nil { selected = d }
@@ -119,7 +176,7 @@ final class CastModel: ObservableObject {
         scanning = false
         if let d = d {
             if !devices.contains(d) { devices.insert(d, at: 0) }
-            await cast(to: d)
+            await castCurrent(to: d)
         } else {
             errorMessage = "ملقتش تلفزيون على العنوان ده. اتأكد إن التلفزيون شغال وعلى نفس الواي فاي."
         }
@@ -140,6 +197,8 @@ final class CastModel: ObservableObject {
             position = 0
             duration = 0
             state = "TRANSITIONING"
+            ShashaCast.refreshButtons()
+            ShashaCast.expandSheet()
             try await TVController(device: tv).load(media: urls.media, title: file.title, mime: file.mime,
                                                     size: file.size, subtitle: urls.subtitle)
             startPolling()
@@ -208,6 +267,7 @@ final class CastModel: ObservableObject {
         duration = 0
         KeepAlive.shared.stop()
         UIApplication.shared.isIdleTimerDisabled = false
+        ShashaCast.refreshButtons()
     }
 
     private func startPolling() {
@@ -254,14 +314,14 @@ private let orange = Color(red: 1, green: 0.533, blue: 0)
 
 struct CastRootView: View {
     @EnvironmentObject var model: CastModel
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         Group {
             if model.nowPlaying != nil {
-                CastRemoteView(close: { dismiss() })
+                CastRemoteView(close: { ShashaCast.dismissSheet() })
+                    .environment(\.layoutDirection, .rightToLeft)
             } else {
-                CastDevicesView(close: { dismiss() })
+                CastPickerView()
             }
         }
         .tint(orange)
@@ -276,80 +336,124 @@ struct CastRootView: View {
     }
 }
 
-struct CastDevicesView: View {
+/// Looks like VLC's "Select a casting device" sheet.
+struct CastPickerView: View {
     @EnvironmentObject var model: CastModel
-    let close: () -> Void
     @State private var ip = ""
+    @State private var showIP = false
 
     var body: some View {
-        NavigationView {
-            List {
-                Section {
-                    if model.devices.isEmpty && !model.scanning {
-                        Text("ملقتش تلفزيونات. اتأكد إن التلفزيون شغال وعلى نفس الواي فاي، ودوس تحديث.")
-                            .font(.callout).foregroundColor(.gray)
-                    }
-                    ForEach(model.devices) { d in
-                        Button { Task { await model.cast(to: d) } } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "tv").font(.title3).foregroundColor(orange)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(d.name).foregroundColor(.white)
-                                    Text(d.model.isEmpty ? d.host : "\(d.model) • \(d.host)")
-                                        .font(.caption).foregroundColor(.gray)
-                                }
-                                Spacer()
-                                if model.selected == d {
-                                    Image(systemName: "checkmark.circle.fill").foregroundColor(orange)
-                                }
-                            }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Select a casting device")
+                    .font(.title3.bold())
+                    .foregroundColor(.white)
+                    .padding(.top, 26)
+                    .padding(.bottom, 16)
+                Divider().background(Color.gray)
+
+                row(icon: Image(systemName: "airplayvideo"), title: "AirPlay or Bluetooth") {
+                    let b = model.airPlayButton
+                    ShashaCast.dismissSheet { ShashaCast.showAirPlay(from: b) }
+                }
+
+                HStack(spacing: 18) {
+                    castIcon.foregroundColor(.gray)
+                    Text("Casting devices").foregroundColor(.gray)
+                    Spacer()
+                    if model.scanning || model.busy {
+                        ProgressView()
+                    } else {
+                        Button { Task { await model.scan() } } label: {
+                            Image(systemName: "arrow.clockwise").foregroundColor(.gray)
                         }
-                        .disabled(model.busy)
                     }
-                } header: {
+                }
+                .font(.body)
+                .padding(.vertical, 16)
+
+                ForEach(model.devices) { d in
+                    row(icon: Image(systemName: "tv"), title: d.name,
+                        subtitle: d.model.isEmpty ? d.host : "\(d.model) • \(d.host)",
+                        checked: model.selected == d) {
+                        Task { await model.castCurrent(to: d) }
+                    }
+                    .padding(.leading, 20)
+                    .disabled(model.busy)
+                }
+
+                if model.devices.isEmpty && !model.scanning {
+                    Text("ملقتش تلفزيون. اتأكد إن التلفزيون شغال وعلى نفس الواي فاي.")
+                        .font(.footnote)
+                        .foregroundColor(.gray)
+                        .environment(\.layoutDirection, .rightToLeft)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding(.leading, 20)
+                        .padding(.bottom, 8)
+                }
+
+                if showIP {
                     HStack {
-                        Text("دوس على التلفزيون يبدأ يعرض")
-                        if model.scanning || model.busy { ProgressView().padding(.leading, 6) }
+                        TextField("192.168.1.20", text: $ip)
+                            .keyboardType(.numbersAndPunctuation)
+                            .disableAutocorrection(true)
+                            .textInputAutocapitalization(.never)
+                            .padding(10)
+                            .background(Color(white: 0.2), in: RoundedRectangle(cornerRadius: 8))
+                        Button("Connect") { Task { await model.connect(ip: ip) } }
+                            .disabled(ip.trimmingCharacters(in: .whitespaces).isEmpty || model.scanning)
                     }
-                }
-
-                Section {
-                    TextField("مثلاً 192.168.1.20", text: $ip)
-                        .keyboardType(.numbersAndPunctuation)
-                        .disableAutocorrection(true)
-                        .textInputAutocapitalization(.never)
-                        .environment(\.layoutDirection, .leftToRight)
-                    Button("اتصل بالعنوان ده") { Task { await model.connect(ip: ip) } }
-                        .disabled(ip.trimmingCharacters(in: .whitespaces).isEmpty || model.scanning)
-                } header: {
-                    Text("أو اكتب عنوان التلفزيون (IP)")
-                } footer: {
-                    Text("تلاقيه في التلفزيون: Settings ← General ← Network ← Network Status ← IP Settings")
-                }
-
-                Section {
-                    Text("• أول مرة الموبايل هيسألك عن \"Local Network\": دوس Allow. لو رفضت بالغلط: Settings ← Privacy & Security ← Local Network ← فعّل VLC.")
-                    Text("• أول مرة تبعت فيلم، التلفزيون ممكن يطلع رسالة بيسأل تسمح للجهاز: اختار Allow بالريموت.")
-                } header: {
-                    Text("لو التلفزيون مش ظاهر")
-                }
-                .font(.footnote)
-                .foregroundColor(.gray)
-            }
-            .navigationTitle("اعرض على التلفزيون")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("قفل") { close() }
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button { Task { await model.scan() } } label: { Image(systemName: "arrow.clockwise") }
-                        .disabled(model.scanning)
+                    .padding(.leading, 20)
+                    .padding(.vertical, 8)
+                    Text("IP التلفزيون: Settings ← General ← Network ← Network Status ← IP Settings")
+                        .font(.caption)
+                        .foregroundColor(.gray)
+                        .padding(.leading, 20)
+                } else {
+                    Button { showIP = true } label: {
+                        Text("Enter TV IP address").font(.subheadline).foregroundColor(orange)
+                    }
+                    .padding(.leading, 20)
+                    .padding(.vertical, 8)
                 }
             }
-            .task { await model.scan() }
+            .padding(.horizontal, 26)
+            .padding(.bottom, 20)
         }
-        .navigationViewStyle(.stack)
+        .task {
+            await model.restoreLastDevice()
+            await model.scan()
+        }
+    }
+
+    private var castIcon: some View {
+        Group {
+            if let img = UIImage(named: "renderer") {
+                Image(uiImage: img).renderingMode(.template)
+            } else {
+                Image(systemName: "tv")
+            }
+        }
+        .frame(width: 30)
+    }
+
+    private func row(icon: Image, title: String, subtitle: String? = nil, checked: Bool = false,
+                     action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 18) {
+                icon.font(.title2).frame(width: 30)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                    if let s = subtitle { Text(s).font(.caption).foregroundColor(.gray) }
+                }
+                Spacer()
+                if checked { Image(systemName: "checkmark").foregroundColor(orange) }
+            }
+            .foregroundColor(.white)
+            .padding(.vertical, 16)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -454,7 +558,7 @@ struct CastRemoteView: View {
 
             Spacer(minLength: 0)
 
-            Text("تقدر تقفل الشاشة دي أو شاشة الموبايل عادي. ترجع للريموت ده من زرار 📺 في المشغّل. متقفلش VLC من قايمة التطبيقات وإلا الفيلم هيقف.")
+            Text("تقدر تقفل الشاشة دي أو شاشة الموبايل عادي. ترجع للريموت ده من زرار الكاست البرتقاني في المشغّل. متقفلش VLC من قايمة التطبيقات وإلا الفيلم هيقف.")
                 .font(.footnote)
                 .foregroundColor(.gray)
                 .multilineTextAlignment(.center)
