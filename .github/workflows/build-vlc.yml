@@ -1,0 +1,71 @@
+name: Build VLC (from source)
+
+on:
+  workflow_dispatch:
+
+env:
+  VLC_COMMIT: 7d44018ecc91962a4a46e0cdc0703bfe518b7ce5
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pick newest Xcode
+        run: |
+          X=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          echo "Using $X"
+          sudo xcode-select -s "$X"
+          xcodebuild -version
+
+      - name: Get VLC source
+        run: |
+          git init vlc && cd vlc
+          git remote add origin https://code.videolan.org/videolan/vlc-ios.git
+          git fetch --depth 1 origin "$VLC_COMMIT" || { git remote set-url origin https://github.com/videolan/vlc-ios.git; git fetch --depth 1 origin "$VLC_COMMIT"; }
+          git checkout FETCH_HEAD
+
+      - name: Pods and packages
+        working-directory: vlc
+        run: |
+          pod install
+          xcodebuild -resolvePackageDependencies -workspace VLC.xcworkspace -scheme VLC-iOS-no-watch -clonedSourcePackagesDirPath SourcePackages
+
+      - name: Build
+        working-directory: vlc
+        run: |
+          set -o pipefail
+          xcodebuild -workspace VLC.xcworkspace -scheme VLC-iOS-no-watch -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build/dd \
+            -clonedSourcePackagesDirPath SourcePackages \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            | tee build.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" build.log
+
+      - name: Package IPA
+        working-directory: vlc
+        run: |
+          APP=$(find build/dd/Build/Products -maxdepth 2 -name "*.app" -type d | head -1)
+          echo "App: $APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/VLC.app
+          # Free Apple IDs can't sign app extensions/watch apps: drop them.
+          rm -rf Payload/VLC.app/PlugIns Payload/VLC.app/Extensions Payload/VLC.app/Watch
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.shasha.vlc" Payload/VLC.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName VLC Shasha" Payload/VLC.app/Info.plist || \
+            /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string VLC Shasha" Payload/VLC.app/Info.plist
+          zip -qry ../VLC-Shasha.ipa Payload
+          ls -lh ../VLC-Shasha.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VLC-Shasha-ipa
+          path: VLC-Shasha.ipa
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: vlc-build-log
+          path: vlc/build.log
