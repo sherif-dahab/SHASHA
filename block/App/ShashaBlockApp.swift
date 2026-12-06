@@ -21,17 +21,23 @@ final class BlockerModel: ObservableObject {
     @Published var message: String?
     @Published var busy = false
 
-    /// Read from the embedded extension, since a re-signing tool may change bundle ids.
+    /// Read from the embedded content-blocker extension (not the popup one), since a
+    /// re-signing tool may change bundle ids.
     let identifier: String = {
         let plugins = Bundle.main.builtInPlugInsURL
-        let appex = plugins.flatMap { try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil) }?
-            .first { $0.pathExtension == "appex" }
-        return appex.flatMap { Bundle(url: $0)?.bundleIdentifier } ?? "com.shasha.block.content"
+        let bundles = (plugins.flatMap { try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil) } ?? [])
+            .filter { $0.pathExtension == "appex" }
+            .compactMap { Bundle(url: $0) }
+        let blocker = bundles.first {
+            let ext = $0.object(forInfoDictionaryKey: "NSExtension") as? [String: Any]
+            return ext?["NSExtensionPointIdentifier"] as? String == "com.apple.Safari.content-blocker"
+        }
+        return blocker?.bundleIdentifier ?? "com.shasha.block.content"
     }()
 
     func refreshState() {
         SFContentBlockerManager.getStateOfContentBlocker(withIdentifier: identifier) { state, _ in
-            Task { @MainActor in self.safariOn = state?.isEnabled }
+            Task { @MainActor in self.safariOn = state?.isEnabled ?? false }
         }
     }
 
