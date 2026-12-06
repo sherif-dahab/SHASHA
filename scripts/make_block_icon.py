@@ -16,3 +16,6 @@ d.ellipse([352, 330, 672, 650], outline=orange, width=48)
 d.line([(410, 595), (614, 385)], fill=orange, width=48)
 
 img.save(sys.argv[1])
+for extra in sys.argv[2:]:  # "path:size" for smaller copies
+    path, size = extra.rsplit(":", 1)
+    img.resize((int(size), int(size)), Image.LANCZOS).save(path)

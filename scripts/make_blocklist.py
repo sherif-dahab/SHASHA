@@ -79,6 +79,10 @@ def network_rule(line):
             trigger["load-type"] = ["first-party"]
         elif opt in TYPES:
             types.append(TYPES[opt])
+        elif not allow and opt in ("doc", "document"):
+            types += ["document", "popup"]  # stop scam/ad pages from opening at all
+        elif opt == "all":
+            continue
         elif allow and opt in PAGE_EXCEPTIONS:
             page_exception = True
         elif opt.startswith("domain="):
@@ -106,6 +110,8 @@ def network_rule(line):
 
 
 def good_selector(sel):
+    if sel.startswith(("+js(", "^")):  # uBlock scriptlets and HTML filters
+        return False
     return sel and not any(b in sel for b in BAD_CSS) and sel.count("(") == sel.count(")")
 
 

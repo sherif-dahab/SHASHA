@@ -9,3 +9,4 @@ Pods/
 Podfile.lock
 block/Blocker/blockerList.json
 block/App/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+block/Popups/icon-128.png

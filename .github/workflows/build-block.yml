@@ -19,11 +19,14 @@ jobs:
         run: |
           python3 -m venv .venv
           .venv/bin/pip install --quiet pillow
-          .venv/bin/python scripts/make_block_icon.py block/App/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+          .venv/bin/python scripts/make_block_icon.py block/App/Assets.xcassets/AppIcon.appiconset/icon-1024.png block/Popups/icon-128.png:128
           mkdir -p lists
           curl -sSfL --retry 3 -o lists/easylist.txt https://easylist.to/easylist/easylist.txt
           curl -sSfL --retry 3 -o lists/liste_ar.txt https://easylist-downloads.adblockplus.org/Liste_AR.txt
-          .venv/bin/python scripts/make_blocklist.py block/Blocker/blockerList.json lists/easylist.txt lists/liste_ar.txt
+          curl -sSfL --retry 3 -o lists/ubo.txt https://ublockorigin.github.io/uAssets/filters/filters.txt
+          curl -sSfL --retry 3 -o lists/badware.txt https://ublockorigin.github.io/uAssets/filters/badware.txt
+          curl -sSfL --retry 3 -o lists/popups.txt https://filters.adtidy.org/extension/ublock/filters/19.txt
+          .venv/bin/python scripts/make_blocklist.py block/Blocker/blockerList.json lists/*.txt
 
       - name: Generate Xcode project
         working-directory: block
@@ -41,6 +44,8 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build | tee ../build.log | grep -E "error:|warning: .*Swift|BUILD" || true
           test -f build/dd/Build/Products/Release-iphoneos/ShashaBlock.app/PlugIns/Blocker.appex/blockerList.json
+          test -f build/dd/Build/Products/Release-iphoneos/ShashaBlock.app/PlugIns/Popups.appex/manifest.json
+          test -f build/dd/Build/Products/Release-iphoneos/ShashaBlock.app/PlugIns/Popups.appex/content.js
 
       - name: Package IPA
         run: |

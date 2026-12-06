@@ -75,10 +75,11 @@ struct HomeView: View {
                 }
 
                 safariSection
+                popupsSection
                 appsSection
 
                 Section {
-                    Text("قايمة Safari مبنية من EasyList وListe AR. فلتر التطبيقات بيستخدم AdGuard DNS.")
+                    Text("قايمة Safari مبنية من EasyList وListe AR وقوايم uBlock وAdGuard Popups. فلتر التطبيقات بيستخدم AdGuard DNS.")
                         .font(.footnote).foregroundColor(.secondary)
                 }
             }
@@ -135,6 +136,28 @@ struct HomeView: View {
         }
     }
 
+    private var popupsSection: some View {
+        Section {
+            Text("بيمنع المواقع (زي مواقع المباريات) إنها تفتحلك صفحة إعلانات لما تدوس على المشغّل.")
+                .font(.callout)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("عشان تشغّله:").bold()
+                Text("١. الإعدادات ← Safari ← الإضافات ← Shasha Popup Block ← فعّله")
+                Text("٢. في نفس الصفحة: كل المواقع (All Websites) ← سماح (Allow)")
+            }
+            .font(.callout)
+            Button("افتح الإعدادات") {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            }
+            Text("لو موقع معيّن محتاج يفتح صفحة تانية (زي تسجيل الدخول)، دوس على \"aA\" في Safari ← إدارة الإضافات، واقفله للموقع ده.")
+                .font(.footnote).foregroundColor(.secondary)
+        } header: {
+            Text("٢. الصفحات المنبثقة")
+        }
+    }
+
     private var appsSection: some View {
         Section {
             Text("بيمنع إعلانات أغلب الألعاب والتطبيقات، على الواي فاي وبيانات الموبايل.")
@@ -158,7 +181,7 @@ struct HomeView: View {
             Text("❗ مش بيقدر يمنع إعلانات YouTube وInstagram وFacebook، لأنها جاية من نفس سيرفرات المحتوى.\nعشان تشيله: الإعدادات ← عام ← VPN وإدارة الأجهزة ← Shasha Block ← إزالة.")
                 .font(.footnote).foregroundColor(.secondary)
         } header: {
-            Text("٢. إعلانات التطبيقات")
+            Text("٣. إعلانات التطبيقات")
         }
     }
 }
