@@ -2,7 +2,7 @@ import SwiftUI
 
 struct LocalPlayerView: View {
     @EnvironmentObject var model: AppModel
-    @StateObject private var player: LocalPlayer
+    @ObservedObject var player: LocalPlayer
 
     @State private var showControls = true
     @State private var hideTask: Task<Void, Never>?
@@ -11,9 +11,14 @@ struct LocalPlayerView: View {
     @State private var landscape = false
     @State private var showAirPlayInfo = false
 
-    init(item: MediaItem, startAt: Double) {
-        _player = StateObject(wrappedValue: LocalPlayer(item: item, startAt: startAt))
-    }
+    // On-screen feedback for gestures
+    @State private var seekBubble: (right: Bool, seconds: Int)?
+    @State private var seekBubbleTask: Task<Void, Never>?
+    @State private var volumeLevel: Float?
+    @State private var volumeStart: Float = 0
+    @State private var volumeAccum: CGFloat = 0
+    @State private var centerIcon: String?
+    @State private var centerIconTask: Task<Void, Never>?
 
     private var shownTime: Double { scrubbing ? scrub : player.time }
     private var airPlayable: Bool {
@@ -27,11 +32,35 @@ struct LocalPlayerView: View {
             VLCVideoView(player: player)
                 .ignoresSafeArea()
 
-            // Tap anywhere to show/hide the controls.
-            Color.clear
-                .contentShape(Rectangle())
-                .ignoresSafeArea()
-                .onTapGesture { toggleControls() }
+            VolumeHost().frame(width: 1, height: 1).opacity(0.01)
+
+            PlayerGestures(
+                onTap: toggleControls,
+                onDoubleTap: { right in seekBy(right ? 10 : -10, right: right) },
+                onTwoFingerTap: {
+                    player.toggle()
+                    flashCenter(player.isPlaying ? "play.fill" : "pause.fill")
+                },
+                onHorizontalSwipe: { forward in seekBy(forward ? 10 : -10, right: forward) },
+                onVolumeBegan: {
+                    volumeStart = SystemVolume.shared.current
+                    volumeAccum = 0
+                    volumeLevel = volumeStart
+                },
+                onVolumeChanged: { delta in
+                    volumeAccum += delta
+                    let v = max(0, min(1, volumeStart + Float(volumeAccum)))
+                    volumeLevel = v
+                    SystemVolume.shared.set(v)
+                },
+                onVolumeEnded: {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { volumeLevel = nil }
+                },
+                onSwipeDown: minimize
+            )
+            .ignoresSafeArea()
+
+            feedbackOverlay
 
             if showControls {
                 controls.transition(.opacity)
@@ -40,24 +69,89 @@ struct LocalPlayerView: View {
         .environment(\.layoutDirection, .leftToRight)
         .statusBar(hidden: !showControls)
         .onAppear {
-            player.play()
+            player.start()
             UIApplication.shared.isIdleTimerDisabled = true
             scheduleHide()
         }
         .onDisappear {
-            player.close()
             hideTask?.cancel()
-            if model.nowPlaying == nil { UIApplication.shared.isIdleTimerDisabled = false }
             if landscape { Orientation.set(landscape: false) }
-        }
-        .onChange(of: player.ended) { ended in
-            if ended { model.localItem = nil }
         }
         .alert("AirPlay مع الملف ده", isPresented: $showAirPlayInfo) {
             Button("ابعت للتلفزيون") { castToTV() }
             Button("إلغاء", role: .cancel) {}
         } message: {
             Text("AirPlay بيبعت الصورة لملفات MP4 و MOV بس. ملفات \(player.item.ext) لو اتبعتت بـ AirPlay هيروح الصوت بس.\n\nزرار التلفزيون 📺 بيبعت الفيلم كامل بالصورة لأي صيغة، ويكمّل من نفس الدقيقة.")
+        }
+    }
+
+    // MARK: - Gesture feedback
+
+    private var feedbackOverlay: some View {
+        ZStack {
+            if let b = seekBubble {
+                HStack {
+                    if b.right { Spacer() }
+                    Label("\(b.seconds > 0 ? "+" : "")\(b.seconds)", systemImage: b.right ? "goforward" : "gobackward")
+                        .font(.title2.weight(.bold).monospacedDigit())
+                        .padding(.horizontal, 22).padding(.vertical, 14)
+                        .background(Color.black.opacity(0.55), in: Capsule())
+                        .padding(.horizontal, 40)
+                    if !b.right { Spacer() }
+                }
+                .transition(.opacity)
+            }
+
+            if let v = volumeLevel {
+                HStack {
+                    Spacer()
+                    VStack(spacing: 10) {
+                        Image(systemName: v == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        ZStack(alignment: .bottom) {
+                            Capsule().fill(Color.white.opacity(0.25))
+                            Capsule().fill(Color.accentColor).frame(height: 160 * CGFloat(v))
+                        }
+                        .frame(width: 8, height: 160)
+                        Text("\(Int(v * 100))").font(.caption.monospacedDigit())
+                    }
+                    .padding(14)
+                    .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 14))
+                    .padding(.trailing, 30)
+                }
+            }
+
+            if let icon = centerIcon {
+                Image(systemName: icon)
+                    .font(.system(size: 44))
+                    .frame(width: 96, height: 96)
+                    .background(Color.black.opacity(0.55), in: Circle())
+                    .transition(.opacity)
+            }
+        }
+        .foregroundColor(.white)
+        .allowsHitTesting(false)
+    }
+
+    private func seekBy(_ seconds: Int, right: Bool) {
+        player.skip(Double(seconds))
+        // Repeated taps on the same side add up: +10, +20, +30…
+        let total = (seekBubble?.right == right ? seekBubble!.seconds : 0) + seconds
+        withAnimation(.easeOut(duration: 0.15)) { seekBubble = (right, total) }
+        seekBubbleTask?.cancel()
+        seekBubbleTask = Task {
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeIn(duration: 0.25)) { seekBubble = nil }
+        }
+    }
+
+    private func flashCenter(_ icon: String) {
+        withAnimation(.easeOut(duration: 0.15)) { centerIcon = icon }
+        centerIconTask?.cancel()
+        centerIconTask = Task {
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeIn(duration: 0.25)) { centerIcon = nil }
         }
     }
 
@@ -76,8 +170,8 @@ struct LocalPlayerView: View {
 
     private var topBar: some View {
         HStack(spacing: 20) {
-            Button { close() } label: {
-                Image(systemName: "xmark").font(.title3.weight(.semibold))
+            Button { minimize() } label: {
+                Image(systemName: "chevron.down").font(.title3.weight(.semibold))
             }
 
             Text(player.item.title)
@@ -120,6 +214,10 @@ struct LocalPlayerView: View {
             Button { castToTV() } label: {
                 Image(systemName: "tv").font(.title3).foregroundColor(.accentColor)
             }
+
+            Button { model.closeLocal() } label: {
+                Image(systemName: "xmark").font(.title3.weight(.semibold))
+            }
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
@@ -128,7 +226,7 @@ struct LocalPlayerView: View {
 
     private var centerButtons: some View {
         HStack(spacing: 56) {
-            Button { player.skip(-10); scheduleHide() } label: {
+            Button { seekBy(-10, right: false); scheduleHide() } label: {
                 Image(systemName: "gobackward.10").font(.system(size: 32))
             }
             Button { player.toggle(); scheduleHide() } label: {
@@ -137,7 +235,7 @@ struct LocalPlayerView: View {
                     .frame(width: 84, height: 84)
                     .background(Color.black.opacity(0.45), in: Circle())
             }
-            Button { player.skip(10); scheduleHide() } label: {
+            Button { seekBy(10, right: true); scheduleHide() } label: {
                 Image(systemName: "goforward.10").font(.system(size: 32))
             }
         }
@@ -191,26 +289,69 @@ struct LocalPlayerView: View {
         }
     }
 
-    private func close() {
-        player.close()
-        model.localItem = nil
+    private func minimize() {
+        if landscape {
+            landscape = false
+            Orientation.set(landscape: false)
+        }
+        model.localExpanded = false
     }
 
     private func airPlay() {
+        player.pause()
         if airPlayable {
-            let t = player.time
-            player.pause()
-            AirPlayPresenter.present(player.item.url, startAt: t)
+            AirPlayPresenter.present(player.item.url, startAt: player.time)
         } else {
-            player.pause()
             showAirPlayInfo = true
         }
     }
 
     private func castToTV() {
-        let t = player.time
-        let item = player.item
-        player.close()
-        model.castFromLocal(item, at: t)
+        model.castFromLocal(player.item, at: player.time)
+    }
+}
+
+/// The small bar at the bottom when the movie is minimized; the video keeps playing in it.
+struct LocalMiniPlayerView: View {
+    @EnvironmentObject var model: AppModel
+    @ObservedObject var player: LocalPlayer
+
+    var body: some View {
+        VStack(spacing: 0) {
+            GeometryReader { g in
+                Rectangle().fill(Color.accentColor)
+                    .frame(width: player.duration > 0 ? g.size.width * player.time / player.duration : 0)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(height: 2)
+
+            HStack(spacing: 12) {
+                VLCVideoView(player: player)
+                    .frame(width: 107, height: 60)
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+
+                Text(player.item.title)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button { player.toggle() } label: {
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.title2)
+                }
+                Button { model.closeLocal() } label: {
+                    Image(systemName: "xmark").font(.title3)
+                }
+            }
+            .foregroundColor(.white)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+        }
+        .background(Color(white: 0.11))
+        .environment(\.layoutDirection, .leftToRight)
+        .contentShape(Rectangle())
+        .onTapGesture { model.localExpanded = true }
+        .gesture(DragGesture(minimumDistance: 20).onEnded { v in
+            if v.translation.height < -30 { model.localExpanded = true }
+        })
     }
 }

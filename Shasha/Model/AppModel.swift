@@ -26,8 +26,8 @@ final class AppModel: ObservableObject {
     @Published var showPlayer = false
 
     // Playback on the phone
-    @Published var localItem: MediaItem?
-    var localStart: Double = 0
+    @Published var local: LocalPlayer?
+    @Published var localExpanded = false
 
     private var pendingCast: MediaItem?
     private var pendingStart: Double = 0
@@ -116,8 +116,33 @@ final class AppModel: ObservableObject {
 
     /// Plays on the phone, resuming where the movie was left.
     func open(_ item: MediaItem) {
-        localStart = ResumeStore.position(for: item)
-        localItem = item
+        if let current = local, current.item.url == item.url {
+            localExpanded = true
+            return
+        }
+        local?.close()
+        let p = LocalPlayer(item: item, startAt: ResumeStore.position(for: item))
+        p.onEnded = { [weak self] in self?.closeLocal() }
+        local = p
+        localExpanded = true
+    }
+
+    func closeLocal() {
+        local?.close()
+        localExpanded = false
+        local = nil
+        if nowPlaying == nil { UIApplication.shared.isIdleTimerDisabled = false }
+    }
+
+    /// Phone player: stop the picture when the app goes to the background, keep the sound.
+    func scenePhaseChanged(_ phase: ScenePhase) {
+        switch phase {
+        case .background: local?.enterBackground()
+        case .active:
+            local?.enterForeground()
+            didBecomeActive()
+        default: break
+        }
     }
 
     /// Sends to the TV, asking which TV first if none is chosen.
@@ -133,7 +158,7 @@ final class AppModel: ObservableObject {
 
     /// From the phone player: close it, then continue the same movie on the TV.
     func castFromLocal(_ item: MediaItem, at time: Double) {
-        localItem = nil
+        closeLocal()
         // Let the full-screen player finish closing before showing the next sheet.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
             self?.castTapped(item, at: time)

@@ -31,17 +31,24 @@ struct LibraryView: View {
                                 }
                         }
                         // room for the mini player
-                        if model.nowPlaying != nil { Color.clear.frame(height: 64).listRowBackground(Color.black) }
+                        if model.nowPlaying != nil || (model.local != nil && !model.localExpanded) {
+                            Color.clear.frame(height: 80).listRowBackground(Color.black)
+                        }
                     }
                     .listStyle(.plain)
                     .refreshable { model.refreshLibrary() }
                 }
 
-                if model.nowPlaying != nil {
-                    MiniPlayerView()
-                        .onTapGesture { model.showPlayer = true }
-                        .transition(.move(edge: .bottom))
+                VStack(spacing: 0) {
+                    if let p = model.local, !model.localExpanded {
+                        LocalMiniPlayerView(player: p)
+                    }
+                    if model.nowPlaying != nil {
+                        MiniPlayerView()
+                            .onTapGesture { model.showPlayer = true }
+                    }
                 }
+                .transition(.move(edge: .bottom))
 
                 if model.importing || model.busy {
                     ProgressView(model.importing ? "بنسخ الملفات…" : "ببعت للتلفزيون…")
@@ -50,10 +57,15 @@ struct LibraryView: View {
                         .frame(maxHeight: .infinity)
                 }
             }
-            .fullScreenCover(item: $model.localItem) { item in
-                LocalPlayerView(item: item, startAt: model.localStart)
-                    .environmentObject(model)
-                    .preferredColorScheme(.dark)
+            .fullScreenCover(isPresented: Binding(
+                get: { model.local != nil && model.localExpanded },
+                set: { if !$0 { model.localExpanded = false } })
+            ) {
+                if let p = model.local {
+                    LocalPlayerView(player: p)
+                        .environmentObject(model)
+                        .preferredColorScheme(.dark)
+                }
             }
             .navigationTitle("أفلامي")
             .toolbar {

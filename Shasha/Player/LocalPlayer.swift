@@ -1,5 +1,7 @@
 import Foundation
 import UIKit
+import AVFoundation
+import MediaPlayer
 import MobileVLCKit
 
 struct Track: Identifiable, Hashable {
@@ -8,9 +10,18 @@ struct Track: Identifiable, Hashable {
 }
 
 /// Plays a file on the phone with VLCKit (MKV, AVI, embedded subtitles, Arabic SRT…).
+/// Owned by AppModel so playback continues while minimized or in the background.
 @MainActor
 final class LocalPlayer: ObservableObject {
     let item: MediaItem
+
+    /// The single view VLC draws into. It is moved between the full-screen player and the mini player.
+    let videoView: UIView = {
+        let v = UIView()
+        v.backgroundColor = .black
+        v.isUserInteractionEnabled = false
+        return v
+    }()
 
     @Published var isPlaying = false
     @Published var time: Double = 0
@@ -20,10 +31,13 @@ final class LocalPlayer: ObservableObject {
     @Published var currentSubtitle: Int32 = -1
     @Published var currentAudio: Int32 = -1
     @Published var ended = false
+    var onEnded: (() -> Void)?
 
     private let vlc: VLCMediaPlayer
     private var timer: Timer?
+    private var started = false
     private var closed = false
+    private var savedVideoTrack: Int32?
 
     init(item: MediaItem, startAt: Double) {
         self.item = item
@@ -33,21 +47,29 @@ final class LocalPlayer: ObservableObject {
         if let sub = item.subtitle { media.addOption(":sub-file=\(sub.path)") }
         if startAt > 1 { media.addOption(":start-time=\(Int(startAt))") }
         vlc.media = media
+        vlc.drawable = videoView
     }
 
-    func attach(_ view: UIView) {
-        vlc.drawable = view
+    func start() {
+        guard !started, !closed else { return }
+        started = true
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        setupRemoteCommands()
+        play()
     }
 
     func play() {
         guard !closed else { return }
         vlc.play()
+        isPlaying = true
         startTimer()
     }
 
     func pause() {
         vlc.pause()
         isPlaying = false
+        updateNowPlaying()
     }
 
     func toggle() { vlc.isPlaying ? pause() : play() }
@@ -56,6 +78,7 @@ final class LocalPlayer: ObservableObject {
         let s = max(0, duration > 0 ? min(seconds, duration - 1) : seconds)
         vlc.time = VLCTime(int: Int32(s * 1000))
         time = s
+        updateNowPlaying()
     }
 
     func skip(_ delta: Double) { seek(to: time + delta) }
@@ -70,6 +93,19 @@ final class LocalPlayer: ObservableObject {
         currentAudio = id
     }
 
+    /// iOS does not allow drawing video in the background; keep the sound going without the picture.
+    func enterBackground() {
+        guard !closed, savedVideoTrack == nil else { return }
+        savedVideoTrack = vlc.currentVideoTrackIndex
+        vlc.currentVideoTrackIndex = -1
+    }
+
+    func enterForeground() {
+        guard !closed, let t = savedVideoTrack else { return }
+        savedVideoTrack = nil
+        vlc.currentVideoTrackIndex = t
+    }
+
     func close() {
         guard !closed else { return }
         closed = true
@@ -78,7 +114,11 @@ final class LocalPlayer: ObservableObject {
         ResumeStore.save(item, time: time, duration: duration)
         vlc.stop()
         vlc.drawable = nil
+        videoView.removeFromSuperview()
+        teardownRemoteCommands()
     }
+
+    // MARK: - Polling
 
     private func startTimer() {
         guard timer == nil else { return }
@@ -100,9 +140,11 @@ final class LocalPlayer: ObservableObject {
         if auds != audioTracks { audioTracks = auds }
         currentSubtitle = vlc.currentVideoSubTitleIndex
         currentAudio = vlc.currentAudioTrackIndex
+        updateNowPlaying()
 
-        if vlc.state == .ended || (vlc.state == .stopped && duration > 0 && time >= duration - 2) {
+        if !ended, vlc.state == .ended || (vlc.state == .stopped && duration > 0 && time >= duration - 2) {
             ended = true
+            onEnded?()
         }
     }
 
@@ -112,6 +154,48 @@ final class LocalPlayer: ObservableObject {
         return zip(i, n).map { id, name in
             Track(id: id, name: id < 0 ? "إيقاف" : name)
         }
+    }
+
+    // MARK: - Lock screen / Control Center
+
+    private var remoteCommands: [MPRemoteCommand] {
+        let c = MPRemoteCommandCenter.shared()
+        return [c.playCommand, c.pauseCommand, c.togglePlayPauseCommand,
+                c.skipForwardCommand, c.skipBackwardCommand, c.changePlaybackPositionCommand]
+    }
+
+    private func setupRemoteCommands() {
+        let c = MPRemoteCommandCenter.shared()
+        teardownRemoteCommands()
+        c.skipForwardCommand.preferredIntervals = [10]
+        c.skipBackwardCommand.preferredIntervals = [10]
+        c.playCommand.addTarget { [weak self] _ in Task { @MainActor in self?.play() }; return .success }
+        c.pauseCommand.addTarget { [weak self] _ in Task { @MainActor in self?.pause() }; return .success }
+        c.togglePlayPauseCommand.addTarget { [weak self] _ in Task { @MainActor in self?.toggle() }; return .success }
+        c.skipForwardCommand.addTarget { [weak self] _ in Task { @MainActor in self?.skip(10) }; return .success }
+        c.skipBackwardCommand.addTarget { [weak self] _ in Task { @MainActor in self?.skip(-10) }; return .success }
+        c.changePlaybackPositionCommand.addTarget { [weak self] e in
+            guard let e = e as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            let t = e.positionTime
+            Task { @MainActor in self?.seek(to: t) }
+            return .success
+        }
+        for cmd in remoteCommands { cmd.isEnabled = true }
+    }
+
+    private func teardownRemoteCommands() {
+        for cmd in remoteCommands { cmd.removeTarget(nil) }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+    }
+
+    private func updateNowPlaying() {
+        guard started, !closed else { return }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+            MPMediaItemPropertyTitle: item.title,
+            MPMediaItemPropertyPlaybackDuration: duration,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: time,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+        ]
     }
 }
 

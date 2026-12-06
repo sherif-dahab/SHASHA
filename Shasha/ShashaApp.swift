@@ -13,9 +13,7 @@ struct ShashaApp: App {
                 .preferredColorScheme(.dark)
                 .tint(.accentColor)
                 .onOpenURL { url in model.importFiles([url]) }
-                .onChange(of: phase) { p in
-                    if p == .active { model.didBecomeActive() }
-                }
+                .onChange(of: phase) { p in model.scenePhaseChanged(p) }
         }
     }
 }
