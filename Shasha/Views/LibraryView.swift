@@ -15,10 +15,21 @@ struct LibraryView: View {
                 } else {
                     List {
                         ForEach(model.items) { item in
-                            Button { model.tap(item) } label: { MediaRow(item: item) }
+                            Button { model.open(item) } label: { MediaRow(item: item) }
                                 .listRowBackground(Color.black)
+                                .contextMenu {
+                                    Button { model.open(item) } label: { Label("شغّل على الموبايل", systemImage: "iphone") }
+                                    Button { model.castTapped(item) } label: { Label("اعرض على التلفزيون", systemImage: "tv") }
+                                    Button(role: .destructive) { model.delete(item) } label: { Label("امسح", systemImage: "trash") }
+                                }
+                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                    Button(role: .destructive) { model.delete(item) } label: { Label("امسح", systemImage: "trash") }
+                                }
+                                .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                                    Button { model.castTapped(item) } label: { Label("التلفزيون", systemImage: "tv") }
+                                        .tint(.accentColor)
+                                }
                         }
-                        .onDelete { idx in idx.map { model.items[$0] }.forEach(model.delete) }
                         // room for the mini player
                         if model.nowPlaying != nil { Color.clear.frame(height: 64).listRowBackground(Color.black) }
                     }
@@ -38,6 +49,11 @@ struct LibraryView: View {
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
                         .frame(maxHeight: .infinity)
                 }
+            }
+            .fullScreenCover(item: $model.localItem) { item in
+                LocalPlayerView(item: item, startAt: model.localStart)
+                    .environmentObject(model)
+                    .preferredColorScheme(.dark)
             }
             .navigationTitle("أفلامي")
             .toolbar {
@@ -141,6 +157,7 @@ struct EmptyLibraryView: View {
                 Text("• دوس + واختار الفيلم من تطبيق الملفات (Files).")
                 Text("• أو من VLC: دوس مطوّل على الفيلم ← Share ← Shasha.")
                 Text("• لو عايز ترجمة: حط ملف .srt بنفس اسم الفيلم.")
+                Text("• دوس على الفيلم يشتغل على الموبايل، ومن جوه دوس 📺 يتنقل للتلفزيون.")
             }
             .font(.callout)
             .foregroundColor(.gray)

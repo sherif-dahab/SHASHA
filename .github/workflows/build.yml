@@ -22,20 +22,25 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
+      - name: Install pods (VLCKit)
+        run: |
+          which pod || sudo gem install cocoapods
+          pod install
+
       - name: Build
         run: |
           set -o pipefail
-          xcodebuild -project Shasha.xcodeproj -target Shasha \
-            -configuration Release -sdk iphoneos \
-            SYMROOT="$PWD/build" \
+          xcodebuild -workspace Shasha.xcworkspace -scheme Shasha \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build/dd \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            build | tee build.log | grep -E "error:|warning: unre|BUILD" || true
-          test -d build/Release-iphoneos/Shasha.app
+            build | tee build.log | grep -E "error:|BUILD" || true
+          test -d build/dd/Build/Products/Release-iphoneos/Shasha.app
 
       - name: Package IPA
         run: |
           mkdir -p Payload
-          cp -R build/Release-iphoneos/Shasha.app Payload/
+          cp -R build/dd/Build/Products/Release-iphoneos/Shasha.app Payload/
           zip -qry Shasha.ipa Payload
 
       - uses: actions/upload-artifact@v4

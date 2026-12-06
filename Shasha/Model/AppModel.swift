@@ -25,7 +25,12 @@ final class AppModel: ObservableObject {
     @Published var showDevices = false
     @Published var showPlayer = false
 
+    // Playback on the phone
+    @Published var localItem: MediaItem?
+    var localStart: Double = 0
+
     private var pendingCast: MediaItem?
+    private var pendingStart: Double = 0
     private var pollTask: Task<Void, Never>?
     private let lastDeviceKey = "lastDeviceLocation"
 
@@ -93,7 +98,8 @@ final class AppModel: ObservableObject {
         showDevices = false
         if let item = pendingCast {
             pendingCast = nil
-            Task { await cast(item) }
+            let start = pendingStart
+            Task { await cast(item, startAt: start) }
         }
     }
 
@@ -108,16 +114,33 @@ final class AppModel: ObservableObject {
 
     // MARK: Playback
 
-    func tap(_ item: MediaItem) {
+    /// Plays on the phone, resuming where the movie was left.
+    func open(_ item: MediaItem) {
+        localStart = ResumeStore.position(for: item)
+        localItem = item
+    }
+
+    /// Sends to the TV, asking which TV first if none is chosen.
+    func castTapped(_ item: MediaItem, at start: Double = 0) {
         if selected == nil {
             pendingCast = item
+            pendingStart = start
             showDevices = true
         } else {
-            Task { await cast(item) }
+            Task { await cast(item, startAt: start) }
         }
     }
 
-    func cast(_ item: MediaItem) async {
+    /// From the phone player: close it, then continue the same movie on the TV.
+    func castFromLocal(_ item: MediaItem, at time: Double) {
+        localItem = nil
+        // Let the full-screen player finish closing before showing the next sheet.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+            self?.castTapped(item, at: time)
+        }
+    }
+
+    func cast(_ item: MediaItem, startAt: Double = 0) async {
         guard let tv = selected else { return }
         busy = true
         defer { busy = false }
@@ -133,9 +156,24 @@ final class AppModel: ObservableObject {
             try await TVController(device: tv).load(media: urls.media, title: item.title, mime: item.mime,
                                                     size: item.size, subtitle: urls.subtitle)
             startPolling()
+            if startAt > 5 { Task { await seekWhenPlaying(startAt) } }
         } catch {
             errorMessage = describe(error)
             if state == "TRANSITIONING" { state = "" }
+        }
+    }
+
+    /// TVs ignore Seek until the movie has actually started, so wait for PLAYING first.
+    private func seekWhenPlaying(_ seconds: Double) async {
+        guard let tv = selected else { return }
+        let c = TVController(device: tv)
+        for _ in 0..<20 {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            if (try? await c.transportState()) == "PLAYING" {
+                try? await c.seek(to: seconds)
+                position = seconds
+                return
+            }
         }
     }
 

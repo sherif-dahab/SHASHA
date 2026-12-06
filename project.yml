@@ -7,6 +7,7 @@ targets:
   Shasha:
     type: application
     platform: iOS
+    scheme: {}
     sources:
       - path: Shasha
     info:
@@ -52,3 +53,4 @@ targets:
         CODE_SIGNING_REQUIRED: NO
         CODE_SIGN_IDENTITY: ""
         ENABLE_BITCODE: NO
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
