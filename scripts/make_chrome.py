@@ -1,10 +1,13 @@
 """Builds the Shasha Block Chrome extension's generated files from Adblock Plus filter lists.
 
-Usage: python make_chrome.py OUT_DIR list1.txt [list2.txt ...]
+Usage: python make_chrome.py OUT_DIR list1.txt [privacy:list2.txt ...]
+
+A "privacy:" list (EasyPrivacy) only contributes network rules, kept in their own ruleset.
 
 Writes into OUT_DIR:
   rules_core.json   network rules for declarativeNetRequest (fits Chrome's guaranteed 30k)
   rules_extra.json  the rest (enabled when Chrome's shared rule pool has room)
+  rules_privacy.json  tracker blocking from the "privacy:" lists
   generic.css       element hiding for every site
   cosmetic.json     element hiding per site: {"example.com": ["selector", ...]}
   scriptlets.json   uBlock-style page fixes per site (mostly anti-adblock defusers):
@@ -140,10 +143,11 @@ def network_rule(line):
 def main():
     out, sources = sys.argv[1], sys.argv[2:]
     os.makedirs(out, exist_ok=True)
-    lines = []
+    lines, privacy_lines = [], []
     for path in sources:
-        with open(path, encoding="utf-8", errors="ignore") as f:
-            lines += f.read().splitlines()
+        target = privacy_lines if path.startswith("privacy:") else lines
+        with open(path.removeprefix("privacy:"), encoding="utf-8", errors="ignore") as f:
+            target += f.read().splitlines()
 
     host_blocks, other_rules, allows = [], [], []
     generic, specific, scripts = [], defaultdict(list), defaultdict(list)
@@ -183,10 +187,25 @@ def main():
         else:
             other_rules.append(rule)
 
+    privacy, known = [], {json.dumps(r["condition"], sort_keys=True) for r in host_blocks + other_rules}
+    for raw in privacy_lines:
+        line = raw.strip()
+        if not line.isascii() or line.startswith("!"):
+            continue
+        rule = network_rule(line)
+        if not rule:
+            continue
+        if rule["action"]["type"] != "block":
+            allows.append(rule)   # exceptions apply across rulesets, so they live in the core
+        elif json.dumps(rule["condition"], sort_keys=True) not in known:
+            known.add(json.dumps(rule["condition"], sort_keys=True))
+            privacy.append(rule)
+
     # Exceptions stay with the core so they always apply; plain ad-server blocks next.
     ordered = allows + host_blocks + other_rules
     core, extra = ordered[:CORE_LIMIT], ordered[CORE_LIMIT:]
-    for name, rules in (("rules_core.json", core), ("rules_extra.json", extra)):
+    for name, rules in (("rules_core.json", core), ("rules_extra.json", extra),
+                        ("rules_privacy.json", privacy)):
         for i, r in enumerate(rules, 1):
             r["id"] = i
         with open(os.path.join(out, name), "w", encoding="utf-8") as f:
@@ -203,6 +222,7 @@ def main():
                   f, separators=(",", ":"), ensure_ascii=True)
 
     print(f"core {len(core)} (allow {len(allows)}, hosts {len(host_blocks)}), extra {len(extra)}, "
+          f"privacy {len(privacy)}, "
           f"generic {len(generic)}, sites {len(specific)}, "
           f"fixes {sum(map(len, scripts.values()))} on {len(scripts)} sites")
     if len(core) < 1000:

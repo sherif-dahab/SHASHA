@@ -17,3 +17,4 @@ chrome/cosmetic.json
 chrome/icon-*.png
 chrome/scriptlets.json
 __pycache__/
+chrome/rules_privacy.json

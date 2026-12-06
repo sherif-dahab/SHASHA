@@ -30,10 +30,11 @@ jobs:
           get easylist.txt https://easylist.to/easylist/easylist.txt
           get liste_ar.txt https://easylist-downloads.adblockplus.org/Liste_AR.txt
           get popups.txt https://filters.adtidy.org/extension/ublock/filters/19.txt
+          curl -sSfL --retry 3 -o privacy.txt https://easylist.to/easylist/easyprivacy.txt
           for u in filters badware quick-fixes unbreak filters-2025 filters-2024; do
             get "ubo-$u.txt" "https://ublockorigin.github.io/uAssets/filters/$u.txt"
           done
-          python3 scripts/make_chrome.py chrome lists/*.txt
+          python3 scripts/make_chrome.py chrome lists/*.txt privacy:privacy.txt
 
       - name: Check
         run: |
