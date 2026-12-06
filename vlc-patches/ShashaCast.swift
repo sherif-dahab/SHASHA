@@ -241,10 +241,20 @@ final class CastModel: ObservableObject {
         if playing != lastPhonePlaying {
             if playing { try? await c.play(); state = "PLAYING" } else { try? await c.pause(); state = "PAUSED_PLAYBACK" }
             lastAction = Date()
-        } else if playing, state == "PLAYING", position > 0, svc.mediaDuration > 0,
-                  Date().timeIntervalSince(lastAction) > 8, abs(position - t) > 6 {
-            // Keep the phone's picture and time in step with what the TV shows.
-            svc.playbackPosition = Float(position * 1000 / Double(svc.mediaDuration))
+        } else if Date().timeIntervalSince(lastAction) > 3 {
+            // Paused or played with the TV's own remote: follow it on the phone.
+            if state == "PAUSED_PLAYBACK" && playing {
+                svc.pause()
+                lastAction = Date()
+            } else if state == "PLAYING" && !playing {
+                svc.play()
+                lastAction = Date()
+            } else if playing, state == "PLAYING", position > 0, svc.mediaDuration > 0,
+                      Date().timeIntervalSince(lastAction) > 8, abs(position - t) > 6 {
+                // Keep the phone's picture and time in step with what the TV shows
+                // (also covers seeking with the TV's remote).
+                svc.playbackPosition = Float(position * 1000 / Double(svc.mediaDuration))
+            }
         }
         lastPhoneTime = phoneTime()
         lastPhonePlaying = svc.isPlaying
