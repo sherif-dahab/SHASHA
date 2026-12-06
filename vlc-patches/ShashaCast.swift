@@ -136,18 +136,154 @@ final class CastModel: ObservableObject {
 
     weak var airPlayButton: UIButton?
 
-    /// Takes the movie VLC is playing now (pausing it there) and sends it to the TV.
+    /// Sends the movie VLC is playing now to the TV. Like AirPlay, VLC keeps running on the
+    /// phone (muted) and its controls drive the TV: pause, seek, swipes, volume.
     func castCurrent(to tv: TVDevice) async {
         let svc = PlaybackService.sharedInstance()
         guard let url = svc.currentlyPlayingMedia?.url, url.isFileURL else {
             errorMessage = "التلفزيون بيشغّل الملفات اللي على الموبايل بس، مش الفيديوهات اللي من النت أو من سيرفر."
             return
         }
-        let seconds = Double(svc.playbackPosition) * Double(svc.mediaDuration) / 1000
         pending = CastFile(url: url)
-        startAt = seconds.isFinite ? seconds : 0
-        svc.pause()
+        startAt = phoneTime()
         await cast(to: tv)
+    }
+
+    // MARK: Mirroring VLC's player to the TV
+
+    private var mirrorTask: Task<Void, Never>?
+    private var mirrorURL: URL?
+    private var tvReady = false
+    private var savedAudioTrack: Int?
+    private var lastPhoneTime: Double = 0
+    private var lastPhonePlaying = false
+    private var lastTick = Date()
+    private var lastAction = Date.distantPast
+    private var volumeObservation: NSKeyValueObservation?
+    private var lastOutputVolume: Float = 0
+    private var volumeSteps: Float = 0
+    private var missingTicks = 0
+
+    private func phoneTime() -> Double {
+        let svc = PlaybackService.sharedInstance()
+        let t = Double(svc.playbackPosition) * Double(svc.mediaDuration) / 1000
+        return t.isFinite && t > 0 ? t : 0
+    }
+
+    private func startMirror(_ url: URL) {
+        mirrorTask?.cancel()
+        mirrorURL = url
+        tvReady = false
+        lastPhoneTime = phoneTime()
+        lastPhonePlaying = PlaybackService.sharedInstance().isPlaying
+        lastTick = Date()
+        mirrorTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard let self = self, self.nowPlaying != nil else { return }
+                await self.mirrorTick()
+            }
+        }
+        let session = AVAudioSession.sharedInstance()
+        lastOutputVolume = session.outputVolume
+        volumeSteps = 0
+        volumeObservation = session.observe(\.outputVolume, options: [.new]) { [weak self] s, _ in
+            let v = s.outputVolume
+            Task { @MainActor in self?.phoneVolumeChanged(v) }
+        }
+    }
+
+    /// The TV started playing: line it up with the phone and mute the phone.
+    private func tvDidStart() {
+        guard !tvReady else { return }
+        tvReady = true
+        let svc = PlaybackService.sharedInstance()
+        savedAudioTrack = svc.indexOfCurrentAudioTrack
+        svc.disableAudio()
+        lastAction = Date()
+        lastPhoneTime = phoneTime()
+        lastPhonePlaying = svc.isPlaying
+        lastTick = Date()
+    }
+
+    private func mirrorTick() async {
+        let svc = PlaybackService.sharedInstance()
+        let url = svc.currentlyPlayingMedia?.url
+        // VLC briefly has no media while it switches files; only act once it stays that way.
+        missingTicks = url == nil ? missingTicks + 1 : 0
+        if url == nil && missingTicks < 4 { return }
+        if url != mirrorURL {
+            if let next = url, next.isFileURL, let tv = selected {
+                // VLC moved to the next file: send that one too.
+                restoreAudio()
+                pending = CastFile(url: next)
+                startAt = 0
+                await cast(to: tv)
+            } else {
+                // The phone player was closed: stop the TV too, like AirPlay.
+                await stop()
+            }
+            return
+        }
+        guard tvReady, let tv = selected else { return }
+        let c = TVController(device: tv)
+        let now = Date()
+        let t = phoneTime()
+        let playing = svc.isPlaying
+        let expected = lastPhoneTime + (lastPhonePlaying ? now.timeIntervalSince(lastTick) : 0)
+
+        if abs(t - expected) > 3 {
+            // Seek bar, double tap or swipe on the phone.
+            try? await c.seek(to: t)
+            position = t
+            lastAction = Date()
+        }
+        if playing != lastPhonePlaying {
+            if playing { try? await c.play(); state = "PLAYING" } else { try? await c.pause(); state = "PAUSED_PLAYBACK" }
+            lastAction = Date()
+        } else if playing, state == "PLAYING", position > 0, svc.mediaDuration > 0,
+                  Date().timeIntervalSince(lastAction) > 8, abs(position - t) > 6 {
+            // Keep the phone's picture and time in step with what the TV shows.
+            svc.playbackPosition = Float(position * 1000 / Double(svc.mediaDuration))
+        }
+        lastPhoneTime = phoneTime()
+        lastPhonePlaying = svc.isPlaying
+        lastTick = Date()
+    }
+
+    /// Phone volume buttons / VLC's volume swipe change the TV's volume.
+    private func phoneVolumeChanged(_ v: Float) {
+        volumeSteps += (v - lastOutputVolume) * 16
+        lastOutputVolume = v
+        let steps = Int(volumeSteps.rounded(.towardZero))
+        guard steps != 0, tvReady, let tv = selected else { return }
+        volumeSteps -= Float(steps)
+        Task {
+            let c = TVController(device: tv)
+            if let cur = try? await c.volume() {
+                let nv = max(0, min(100, cur + steps))
+                try? await c.setVolume(nv)
+                self.volume = nv
+            }
+        }
+    }
+
+    private func restoreAudio() {
+        guard let saved = savedAudioTrack else { return }
+        savedAudioTrack = nil
+        let svc = PlaybackService.sharedInstance()
+        if svc.currentlyPlayingMedia?.url == mirrorURL {
+            svc.selectAudioTrack(at: max(0, saved))
+        }
+    }
+
+    private func stopMirror() {
+        mirrorTask?.cancel()
+        mirrorTask = nil
+        volumeObservation = nil
+        restoreAudio()
+        mirrorURL = nil
+        tvReady = false
     }
 
     func restoreLastDevice() async {
@@ -198,32 +334,44 @@ final class CastModel: ObservableObject {
             duration = 0
             state = "TRANSITIONING"
             ShashaCast.refreshButtons()
-            ShashaCast.expandSheet()
+            ShashaCast.dismissSheet()
             try await TVController(device: tv).load(media: urls.media, title: file.title, mime: file.mime,
                                                     size: file.size, subtitle: urls.subtitle)
             startPolling()
-            let start = startAt
-            if start > 5 { Task { await seekWhenPlaying(start) } }
+            startMirror(file.url)
+            Task { await seekWhenPlaying() }
         } catch {
             errorMessage = describe(error)
             if state == "TRANSITIONING" { endSession() }
         }
     }
 
-    private func seekWhenPlaying(_ seconds: Double) async {
+    /// TVs ignore Seek until the movie has actually started: wait for PLAYING,
+    /// then jump to where the phone is now.
+    private func seekWhenPlaying() async {
         guard let tv = selected else { return }
         let c = TVController(device: tv)
-        for _ in 0..<20 {
+        for _ in 0..<30 {
             try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard nowPlaying != nil else { return }
             if (try? await c.transportState()) == "PLAYING" {
-                try? await c.seek(to: seconds)
-                position = seconds
+                let t = phoneTime()
+                if t > 3 { try? await c.seek(to: t) }
+                position = t
+                if !PlaybackService.sharedInstance().isPlaying { try? await c.pause(); state = "PAUSED_PLAYBACK" }
+                tvDidStart()
                 return
             }
         }
+        tvDidStart()
     }
 
     func togglePlay() async {
+        let svc = PlaybackService.sharedInstance()
+        if tvReady, svc.currentlyPlayingMedia?.url == mirrorURL {
+            if svc.isPlaying { svc.pause() } else { svc.play() }
+        }
+        lastPhonePlaying = svc.isPlaying
         guard let tv = selected else { return }
         let c = TVController(device: tv)
         let wasPlaying = isPlaying
@@ -234,6 +382,13 @@ final class CastModel: ObservableObject {
     }
 
     func seek(to s: Double) async {
+        let svc = PlaybackService.sharedInstance()
+        if tvReady, svc.currentlyPlayingMedia?.url == mirrorURL, svc.mediaDuration > 0 {
+            svc.playbackPosition = Float(s * 1000 / Double(svc.mediaDuration))
+            lastPhoneTime = s
+            lastTick = Date()
+        }
+        lastAction = Date()
         guard let tv = selected else { return }
         position = s
         await run { try await TVController(device: tv).seek(to: s) }
@@ -259,6 +414,7 @@ final class CastModel: ObservableObject {
     }
 
     func endSession() {
+        stopMirror()
         pollTask?.cancel()
         pollTask = nil
         nowPlaying = nil
@@ -558,7 +714,7 @@ struct CastRemoteView: View {
 
             Spacer(minLength: 0)
 
-            Text("تقدر تقفل الشاشة دي أو شاشة الموبايل عادي. ترجع للريموت ده من زرار الكاست البرتقاني في المشغّل. متقفلش VLC من قايمة التطبيقات وإلا الفيلم هيقف.")
+            Text("تقدر تقفل الشاشة دي أو شاشة الموبايل عادي. وتقدر تتحكم من مشغّل VLC نفسه: إيقاف، تقديم، سحب، وزراير الصوت. ترجع للريموت ده من زرار الكاست البرتقاني. متقفلش VLC من قايمة التطبيقات وإلا الفيلم هيقف.")
                 .font(.footnote)
                 .foregroundColor(.gray)
                 .multilineTextAlignment(.center)
