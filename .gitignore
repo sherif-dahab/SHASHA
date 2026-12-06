@@ -10,3 +10,9 @@ Podfile.lock
 block/Blocker/blockerList.json
 block/App/Assets.xcassets/AppIcon.appiconset/icon-1024.png
 block/Popups/icon-128.png
+chrome/rules_core.json
+chrome/rules_extra.json
+chrome/generic.css
+chrome/cosmetic.json
+chrome/icon-*.png
+chrome/scriptlets.json

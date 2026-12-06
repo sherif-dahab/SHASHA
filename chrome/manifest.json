@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "Shasha Block",
+  "version": "1.0",
+  "description": "Blocks ads, hides ad boxes and stops popup tabs on streaming sites.",
+  "minimum_chrome_version": "111",
+  "icons": { "16": "icon-16.png", "48": "icon-48.png", "128": "icon-128.png" },
+  "action": { "default_popup": "popup.html", "default_title": "Shasha Block" },
+  "background": { "service_worker": "background.js" },
+  "permissions": ["declarativeNetRequest", "scripting", "webNavigation", "storage"],
+  "host_permissions": ["<all_urls>"],
+  "declarative_net_request": {
+    "rule_resources": [
+      { "id": "core", "enabled": true, "path": "rules_core.json" },
+      { "id": "extra", "enabled": true, "path": "rules_extra.json" }
+    ]
+  }
+}

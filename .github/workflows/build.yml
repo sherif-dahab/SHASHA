@@ -9,6 +9,10 @@ on:
       - scripts/make_block_icon.py
       - .github/workflows/build-block.yml
       - .github/workflows/build-vlc.yml
+      - .github/workflows/build-chrome.yml
+      - chrome/**
+      - scripts/make_chrome.py
+      - .gitignore
   workflow_dispatch:
 
 jobs:

@@ -1,0 +1,47 @@
+name: Build Shasha Block for Chrome
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/build-chrome.yml
+      - chrome/**
+      - scripts/make_chrome.py
+      - scripts/make_blocklist.py
+      - scripts/make_block_icon.py
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Icons
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --quiet pillow
+          .venv/bin/python scripts/make_block_icon.py /tmp/icon-1024.png \
+            chrome/icon-16.png:16 chrome/icon-48.png:48 chrome/icon-128.png:128
+
+      - name: Ad lists
+        run: |
+          mkdir -p lists
+          get() { curl -sSfL --retry 3 -o "lists/$1" "$2"; }
+          get easylist.txt https://easylist.to/easylist/easylist.txt
+          get liste_ar.txt https://easylist-downloads.adblockplus.org/Liste_AR.txt
+          get popups.txt https://filters.adtidy.org/extension/ublock/filters/19.txt
+          for u in filters badware quick-fixes unbreak filters-2025 filters-2024; do
+            get "ubo-$u.txt" "https://ublockorigin.github.io/uAssets/filters/$u.txt"
+          done
+          python3 scripts/make_chrome.py chrome lists/*.txt
+
+      - name: Check
+        run: |
+          for f in chrome/*.js; do node --check "$f"; done
+          for f in chrome/*.json; do python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$f"; done
+          ls -la chrome
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ShashaBlock-Chrome
+          path: chrome/
