@@ -1,6 +1,9 @@
 """Converts Adblock Plus filter lists (EasyList and friends) to Safari content-blocker JSON.
 
-Usage: python make_blocklist.py out.json list1.txt [list2.txt ...]
+Usage: python make_blocklist.py out.json list1.txt [net:list2.txt ...]
+
+A "net:" list only adds plain "||host^" blocks (ad and popup servers); its other rules are
+skipped, which keeps the total small enough for Safari to compile.
 
 Only the rule kinds Safari can express safely are kept:
   ||domain/path^$options     block requests
@@ -27,6 +30,7 @@ PAGE_EXCEPTIONS = {"document"}  # whole-site allow; elemhide-style ones are skip
 BAD_CSS = (":-abp", ":has-text", ":xpath", ":upward", ":remove", ":style", ":matches-",
            ":min-text", ":watch-attr", ":contains", ":if", ":nth-ancestor", ":others", "{", "}", "\\")
 DOMAIN = re.compile(r"^[a-z0-9.-]+\.[a-z0-9-]+$")
+HOST_ONLY = re.compile(r"^\|\|[a-z0-9.-]+\.[a-z0-9-]+\^?(\$.*)?$")
 HOST_PREFIX = r"^[^:]+://+([^:/]+\.)?"
 
 
@@ -115,7 +119,7 @@ def good_selector(sel):
     return sel and not any(b in sel for b in BAD_CSS) and sel.count("(") == sel.count(")")
 
 
-def convert(lines):
+def convert(lines, net_lines=()):
     block, allow = [], []
     generic = []
     specific = defaultdict(list)
@@ -144,6 +148,16 @@ def convert(lines):
         if rule:
             (allow if rule["action"]["type"] == "ignore-previous-rules" else block).append(rule)
 
+    known = {r["trigger"]["url-filter"] for r in block}
+    for raw in net_lines:
+        line = raw.strip().lower()
+        if not HOST_ONLY.match(line):
+            continue
+        rule = network_rule(line)
+        if rule and rule["action"]["type"] == "block" and rule["trigger"]["url-filter"] not in known:
+            known.add(rule["trigger"]["url-filter"])
+            block.append(rule)
+
     hide = []
     for i in range(0, len(generic), CHUNK):
         hide.append({"trigger": {"url-filter": ".*"},
@@ -165,11 +179,12 @@ def convert(lines):
 
 def main():
     out, sources = sys.argv[1], sys.argv[2:]
-    lines = []
+    lines, net_lines = [], []
     for path in sources:
-        with open(path, encoding="utf-8", errors="ignore") as f:
-            lines += f.read().splitlines()
-    rules, stats = convert(lines)
+        target = net_lines if path.startswith("net:") else lines
+        with open(path.removeprefix("net:"), encoding="utf-8", errors="ignore") as f:
+            target += f.read().splitlines()
+    rules, stats = convert(lines, net_lines)
     with open(out, "w", encoding="utf-8") as f:
         json.dump(rules, f, separators=(",", ":"))
     print(f"{len(rules)} rules", stats)
