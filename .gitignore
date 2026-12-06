@@ -16,3 +16,4 @@ chrome/generic.css
 chrome/cosmetic.json
 chrome/icon-*.png
 chrome/scriptlets.json
+__pycache__/
